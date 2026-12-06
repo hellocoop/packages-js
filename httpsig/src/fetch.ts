@@ -153,7 +153,7 @@ export async function fetch(
     let privateKey: CryptoKey
     let algorithm: ReturnType<typeof getAlgorithmFromJwk>
 
-    if (signingKey.d) {
+    if (signingKey.d || (signingKey as { priv?: string }).priv) {
         // Full private JWK — import it
         privateKey = await importPrivateKey(signingKey)
         algorithm = getAlgorithmFromJwk(signingKey)

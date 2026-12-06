@@ -84,12 +84,79 @@ export const FULLY_SPECIFIED_ALGORITHMS: Readonly<
 }
 
 /**
- * Every algorithm this implementation can verify. A deployment accepting a
- * narrower set passes `supportedAlgorithms` to verify().
+ * ML-DSA (FIPS 204) parameter sets, as JOSE registers them (RFC 9964): an
+ * `AKP` key whose `alg` names the parameter set, with its public key in `pub`.
+ * WebCrypto implements them only in some runtimes (Node.js 24.7 and later),
+ * so each is used only where `isAlgorithmAvailable` finds it, and declined as
+ * unsupported_algorithm elsewhere.
+ */
+export const ML_DSA_ALGORITHMS: Readonly<
+    Record<string, AlgorithmSpec & { publicKeyBytes: number }>
+> = {
+    'ML-DSA-65': {
+        kty: 'AKP',
+        params: { name: 'ML-DSA-65' },
+        publicKeyBytes: 1952,
+    },
+    'ML-DSA-87': {
+        kty: 'AKP',
+        params: { name: 'ML-DSA-87' },
+        publicKeyBytes: 2592,
+    },
+}
+
+/**
+ * Every algorithm this implementation can verify in any runtime. A deployment
+ * accepting a narrower set passes `supportedAlgorithms` to verify(). The
+ * ML-DSA parameter sets are left out: `availableAlgorithms()` adds the ones
+ * this runtime implements.
  */
 export const SUPPORTED_ALGORITHMS: readonly string[] = Object.freeze(
     Object.keys(FULLY_SPECIFIED_ALGORITHMS),
 )
+
+const availability = new Map<string, Promise<boolean>>()
+
+/**
+ * Whether this runtime's WebCrypto implements `alg`. The algorithms in
+ * SUPPORTED_ALGORITHMS are assumed; an ML-DSA parameter set is tried once,
+ * by generating a key, and the answer kept for the life of the process.
+ */
+export function isAlgorithmAvailable(alg: string): Promise<boolean> {
+    if (FULLY_SPECIFIED_ALGORITHMS[alg]) return Promise.resolve(true)
+    const spec = ML_DSA_ALGORITHMS[alg]
+    if (!spec) return Promise.resolve(false)
+    let answer = availability.get(alg)
+    if (!answer) {
+        answer = crypto.subtle
+            .generateKey(spec.params, false, ['sign', 'verify'])
+            .then(
+                () => true,
+                () => false,
+            )
+        availability.set(alg, answer)
+    }
+    return answer
+}
+
+/**
+ * Every algorithm this implementation can verify in some runtime: the ones
+ * `availableAlgorithms()` may return.
+ */
+export const ALL_ALGORITHMS: readonly string[] = Object.freeze([
+    ...SUPPORTED_ALGORITHMS,
+    ...Object.keys(ML_DSA_ALGORITHMS),
+])
+
+/**
+ * Every algorithm this implementation can verify in this runtime:
+ * SUPPORTED_ALGORITHMS and the ML-DSA parameter sets WebCrypto implements here.
+ */
+export async function availableAlgorithms(): Promise<string[]> {
+    const mlDsa = Object.keys(ML_DSA_ALGORITHMS)
+    const found = await Promise.all(mlDsa.map(isAlgorithmAvailable))
+    return [...SUPPORTED_ALGORITHMS, ...mlDsa.filter((_, i) => found[i])]
+}
 
 /**
  * Identifiers that name a different signature algorithm depending on the key
@@ -110,13 +177,11 @@ export const SYMMETRIC_ALGORITHMS: ReadonlySet<string> = new Set([
 ])
 
 /**
- * Fully-specified identifiers that are valid but that WebCrypto cannot
- * implement, so they are declined rather than rejected as malformed.
+ * Fully-specified identifiers that are valid but not implemented here, so
+ * they are declined rather than rejected as malformed.
  */
 export const UNIMPLEMENTED_ALGORITHMS: ReadonlySet<string> = new Set([
     'ML-DSA-44',
-    'ML-DSA-65',
-    'ML-DSA-87',
 ])
 
 /** Key members each key type requires. */
@@ -168,10 +233,23 @@ export function determineAlgorithm(jwk: JsonWebKey): AlgorithmParams {
         )
     }
 
-    // AKP covers several ML-DSA parameter sets, so the key type alone does not
-    // name an algorithm. Declining is a capability statement, not a parse
-    // failure, so it reports unsupported_algorithm.
-    if (jwk.kty === 'AKP' || UNIMPLEMENTED_ALGORITHMS.has(alg)) {
+    // Declining is a capability statement, not a parse failure, so it reports
+    // unsupported_algorithm.
+    if (UNIMPLEMENTED_ALGORITHMS.has(alg)) {
+        throw unsupportedAlgorithm(
+            `Algorithm "${alg}" (kty "${jwk.kty}") is not implemented by this verifier`,
+        )
+    }
+
+    const mlDsa = ML_DSA_ALGORITHMS[alg]
+    if (mlDsa) {
+        return determineMlDsa(jwk, alg, mlDsa)
+    }
+
+    // AKP covers several algorithms, so the key type alone names none. One
+    // whose alg is not implemented here is declined; one whose alg is a
+    // classical algorithm fails the kty check below.
+    if (jwk.kty === 'AKP' && !FULLY_SPECIFIED_ALGORITHMS[alg]) {
         throw unsupportedAlgorithm(
             `Algorithm "${alg}" (kty "${jwk.kty}") is not implemented by this verifier`,
         )
@@ -211,6 +289,53 @@ export function determineAlgorithm(jwk: JsonWebKey): AlgorithmParams {
 }
 
 /**
+ * Validate an ML-DSA key (RFC 9964): kty "AKP", no curve, and a `pub` the
+ * length its parameter set fixes.
+ */
+function determineMlDsa(
+    jwk: JsonWebKey,
+    alg: string,
+    spec: (typeof ML_DSA_ALGORITHMS)[string],
+): AlgorithmParams {
+    if (jwk.kty !== spec.kty) {
+        throw invalidKey(
+            `JWK kty "${jwk.kty}" is inconsistent with alg "${alg}", which requires kty "${spec.kty}"`,
+        )
+    }
+    if (jwk.crv !== undefined) {
+        throw invalidKey(`AKP JWK must not carry crv (alg "${alg}")`)
+    }
+    const pub = (jwk as Record<string, unknown>).pub
+    if (typeof pub !== 'string' || !pub) {
+        throw invalidKey('AKP JWK missing required member: pub')
+    }
+    if (
+        !/^[A-Za-z0-9_-]+$/.test(pub) ||
+        base64urlLength(pub) !== spec.publicKeyBytes
+    ) {
+        throw invalidKey(
+            `AKP JWK pub is not a ${spec.publicKeyBytes}-byte ${alg} public key`,
+        )
+    }
+    return spec.params
+}
+
+/** The number of bytes an unpadded base64url string decodes to. */
+function base64urlLength(value: string): number {
+    return Math.floor((value.length * 3) / 4)
+}
+
+/** Decline an algorithm this runtime's WebCrypto does not implement. */
+async function requireAvailable(jwk: JsonWebKey): Promise<void> {
+    const alg = jwk.alg as string
+    if (!(await isAlgorithmAvailable(alg))) {
+        throw unsupportedAlgorithm(
+            `Algorithm "${alg}" is not implemented by this runtime's WebCrypto`,
+        )
+    }
+}
+
+/**
  * Get algorithm parameters from a JWK.
  */
 export function getAlgorithmFromJwk(jwk: JsonWebKey): AlgorithmParams {
@@ -232,6 +357,8 @@ export function validateJwk(jwk: JsonWebKey): void {
  * is already resolved by determineAlgorithm, so drop the hint before import.
  */
 function withoutAlg(jwk: JsonWebKey): JsonWebKey {
+    // An AKP key's alg names its parameter set, and WebCrypto requires it.
+    if (jwk.kty === 'AKP') return jwk
     const { alg: _alg, ...rest } = jwk
     return rest
 }
@@ -241,6 +368,7 @@ function withoutAlg(jwk: JsonWebKey): JsonWebKey {
  */
 export async function importPrivateKey(jwk: JsonWebKey): Promise<CryptoKey> {
     const algorithm = determineAlgorithm(jwk)
+    await requireAvailable(jwk)
 
     return await crypto.subtle.importKey(
         'jwk',
@@ -256,6 +384,7 @@ export async function importPrivateKey(jwk: JsonWebKey): Promise<CryptoKey> {
  */
 export async function importPublicKey(jwk: JsonWebKey): Promise<CryptoKey> {
     const algorithm = determineAlgorithm(jwk)
+    await requireAvailable(jwk)
 
     return await crypto.subtle.importKey(
         'jwk',
@@ -270,7 +399,9 @@ export async function importPublicKey(jwk: JsonWebKey): Promise<CryptoKey> {
  * Extract public JWK from private JWK
  */
 export function getPublicJwk(privateJwk: JsonWebKey): JsonWebKey {
-    const { d, p, q, dp, dq, qi, ...publicJwk } = privateJwk
+    // `priv` is an AKP key's private part (RFC 9964).
+    const { d, p, q, dp, dq, qi, priv, ...publicJwk } =
+        privateJwk as JsonWebKey & { priv?: string }
     return publicJwk
 }
 
@@ -311,7 +442,13 @@ export async function verify(
 /**
  * Algorithms generateKeyPair can produce.
  */
-export type GeneratableAlgorithm = 'Ed25519' | 'ES256' | 'ES384' | 'ES512'
+export type GeneratableAlgorithm =
+    | 'Ed25519'
+    | 'ES256'
+    | 'ES384'
+    | 'ES512'
+    | 'ML-DSA-65'
+    | 'ML-DSA-87'
 
 /**
  * Options for key pair generation
@@ -341,9 +478,15 @@ export async function generateKeyPair(
     const algorithm = options?.algorithm ?? 'Ed25519'
     const extractable = options?.extractable ?? true
 
-    const spec = FULLY_SPECIFIED_ALGORITHMS[algorithm]
+    const spec =
+        FULLY_SPECIFIED_ALGORITHMS[algorithm] ?? ML_DSA_ALGORITHMS[algorithm]
     if (!spec) {
         throw new Error(`Unsupported algorithm: ${algorithm}`)
+    }
+    if (!(await isAlgorithmAvailable(algorithm))) {
+        throw unsupportedAlgorithm(
+            `Algorithm "${algorithm}" is not implemented by this runtime's WebCrypto`,
+        )
     }
 
     const genAlgorithm: AlgorithmIdentifier | EcKeyGenParams = spec.crv

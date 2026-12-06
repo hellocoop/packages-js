@@ -276,7 +276,8 @@ interface VerifyOptions {
     // verify once more if the key under that kid changed (default: false)
     refreshOnVerifyFailure?: boolean
 
-    // Algorithms this verifier accepts (default: SUPPORTED_ALGORITHMS)
+    // Algorithms this verifier accepts (default: availableAlgorithms(), i.e.
+    // SUPPORTED_ALGORITHMS plus ML-DSA-65 and ML-DSA-87 where WebCrypto has them)
     supportedAlgorithms?: SignatureAlgorithm[]
 
     // AAuth HTTPSig profile (Section 10.3) enforcement: when true, a request
@@ -801,6 +802,34 @@ We support the two most widely recommended algorithms from the [IANA HTTP Messag
     - Industry standard (JWT, WebAuthn)
     - Widely supported
     - Perfect interoperability
+
+### ML-DSA (post-quantum)
+
+**ML-DSA-65** and **ML-DSA-87** (FIPS 204) are supported as JOSE algorithms
+([RFC 9964](https://www.rfc-editor.org/rfc/rfc9964)) wherever the runtime's
+WebCrypto implements them: Node.js 24.7 and later (where Node.js still marks
+them experimental and prints an `ExperimentalWarning` on first use). As
+[RFC 9421 §3.3.7](https://www.rfc-editor.org/rfc/rfc9421#section-3.3.7)
+allows for any JWS algorithm, the key names the algorithm and no `alg`
+signature parameter is sent. The key is an `AKP` JWK whose `alg` names the
+parameter set and whose `pub` is the public key (1952 bytes for ML-DSA-65,
+2592 for ML-DSA-87); a private JWK carries `priv`, never sent.
+
+```js
+import { generateKeyPair, fetch } from '@hellocoop/httpsig'
+
+const { privateKey, publicKey } = await generateKeyPair({
+    algorithm: 'ML-DSA-65',
+})
+// publicKey: { kty: 'AKP', alg: 'ML-DSA-65', pub: '…' }
+```
+
+Each parameter set is detected once per process, by generating a key, the
+first time a key or a rejection needs it; a verifier that never sees an ML-DSA
+key never probes. Where a parameter set is missing it is declined as
+`unsupported_algorithm`, as before, and never listed in `acceptSignatureAlg`.
+`availableAlgorithms()` returns what this runtime can verify, and
+`isAlgorithmAvailable(alg)` answers for one. ML-DSA-44 is still declined.
 
 ## Structured Fields (RFC 8941)
 

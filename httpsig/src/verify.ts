@@ -13,7 +13,8 @@ import {
     verify as cryptoVerify,
     getAlgorithmFromJwk,
     validateJwk,
-    SUPPORTED_ALGORITHMS,
+    ALL_ALGORITHMS,
+    isAlgorithmAvailable,
 } from './utils/crypto.js'
 import {
     parseSignatureInput,
@@ -387,8 +388,17 @@ export async function verify(
 
     // The set this verifier accepts. Reported in Accept-Signature-Alg on an
     // unsupported_algorithm rejection, so a client learns what would work.
-    const accepted: readonly string[] =
-        supportedAlgorithms ?? SUPPORTED_ALGORITHMS
+    // An algorithm this runtime's WebCrypto lacks (an ML-DSA parameter set,
+    // on most runtimes) is never accepted, configured or not. Whether it has
+    // one is asked only when a key or a rejection needs the answer, so a
+    // verifier that never meets an ML-DSA key never probes for it.
+    const configured: readonly string[] = supportedAlgorithms ?? ALL_ALGORITHMS
+    const isAccepted = async (alg: string) =>
+        configured.includes(alg) && (await isAlgorithmAvailable(alg))
+    const acceptedNow = async () => {
+        const usable = await Promise.all(configured.map(isAlgorithmAvailable))
+        return configured.filter((_, i) => usable[i])
+    }
 
     try {
         // Normalize headers
@@ -526,10 +536,10 @@ export async function verify(
         // The algorithm must be one this verifier accepts. Checked before any
         // signature verification: there is no point verifying with an
         // algorithm that will be declined either way.
-        if (!accepted.includes(publicJwk.alg as string)) {
+        if (!(await isAccepted(publicJwk.alg as string))) {
             throw unsupportedAlgorithm(
                 `Algorithm "${publicJwk.alg}" is not accepted by this verifier`,
-                [...accepted],
+                await acceptedNow(),
             )
         }
 
@@ -684,7 +694,7 @@ export async function verify(
                 const refreshedThumbprint = await calculateThumbprint(refreshed)
                 if (
                     refreshedThumbprint !== thumbprint &&
-                    accepted.includes(refreshed.alg as string)
+                    (await isAccepted(refreshed.alg as string))
                 ) {
                     isValid = await cryptoVerify(
                         signatureBaseBytes,

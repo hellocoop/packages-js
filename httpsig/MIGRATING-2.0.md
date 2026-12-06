@@ -94,8 +94,9 @@ if (result.signatureError?.error === 'unsupported_algorithm') {
 }
 ```
 
-Defaults to every algorithm the library implements, exported as
-`SUPPORTED_ALGORITHMS`, so omitting it changes nothing. Narrow it to decline an
+Defaults to every algorithm the library implements in the runtime it runs in
+(`availableAlgorithms()`: `SUPPORTED_ALGORITHMS`, plus ML-DSA-65 and ML-DSA-87
+where WebCrypto implements them), so omitting it changes nothing. Narrow it to decline an
 algorithm by policy — refusing RSASSA-PKCS1-v1_5 while still implementing it,
 say. Declining by policy and not implementing at all report the same code;
 the difference is only which set you advertise.
@@ -221,6 +222,14 @@ try {
 
 `verify()` still returns a result object rather than throwing; its
 `signatureError` member is now derived from the code rather than the message.
+
+## ML-DSA keys
+
+ML-DSA-65 and ML-DSA-87 (RFC 9964 `AKP` keys) are signed and verified where
+the runtime's WebCrypto implements them (Node.js 24.7 and later), and declined
+as `unsupported_algorithm` elsewhere, as all ML-DSA keys were before. An `AKP`
+key must carry `alg` and `pub`, of the length its parameter set fixes, and no
+`crv`. ML-DSA-44 is still declined.
 
 ## Not yet implemented
 

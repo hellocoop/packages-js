@@ -162,9 +162,12 @@ export interface VerifyOptions {
      * reported back on the result as `acceptSignatureAlg` so the caller can
      * send it in an Accept-Signature-Alg response header.
      *
-     * Defaults to every algorithm this implementation can verify
-     * (SUPPORTED_ALGORITHMS). Narrow it to decline algorithms by policy --
-     * for example to accept Ed25519 only, or to refuse RSASSA-PKCS1-v1_5.
+     * Defaults to every algorithm this implementation can verify in this
+     * runtime (`availableAlgorithms()`: SUPPORTED_ALGORITHMS, and ML-DSA-65
+     * and ML-DSA-87 where WebCrypto implements them). Narrow it to decline
+     * algorithms by policy -- for example to accept Ed25519 only, or to refuse
+     * RSASSA-PKCS1-v1_5. An algorithm this runtime cannot verify is left out
+     * even when named here.
      */
     supportedAlgorithms?: SignatureAlgorithm[]
 
@@ -351,6 +354,8 @@ export type SignatureAlgorithm =
     | 'RS256'
     | 'RS384'
     | 'RS512'
+    | 'ML-DSA-65'
+    | 'ML-DSA-87'
 
 /**
  * Algorithm parameters for signing

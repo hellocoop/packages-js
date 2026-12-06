@@ -68,6 +68,9 @@ export {
     generateKeyPair,
     determineAlgorithm,
     SUPPORTED_ALGORITHMS,
+    ML_DSA_ALGORITHMS,
+    availableAlgorithms,
+    isAlgorithmAvailable,
 } from './utils/crypto.js'
 export type {
     GenerateKeyPairOptions,

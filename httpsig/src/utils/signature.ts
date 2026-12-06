@@ -154,6 +154,9 @@ export function generateSignatureKeyHeader(
         if (publicJwk.y) params.push(['y', publicJwk.y])
         if (publicJwk.n) params.push(['n', publicJwk.n])
         if (publicJwk.e) params.push(['e', publicJwk.e])
+        // An AKP (ML-DSA) key's public key (RFC 9964).
+        const pub = (publicJwk as JsonWebKey & { pub?: string }).pub
+        if (pub) params.push(['pub', pub])
 
         return oneMember('hwk', params)
     }
