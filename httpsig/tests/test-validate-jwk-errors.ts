@@ -154,10 +154,10 @@ test('fetch() rejects symmetric key material', async () => {
     )
 })
 
-test('fetch() declines ML-DSA as unsupported rather than invalid', async () => {
+test('fetch() declines an AKP algorithm it does not implement as unsupported rather than invalid', async () => {
     const mldsaKey = {
         kty: 'AKP',
-        alg: 'ML-DSA-44',
+        alg: 'SLH-DSA-SHA2-128s',
         pub: 'test',
     } as unknown as JsonWebKey
 

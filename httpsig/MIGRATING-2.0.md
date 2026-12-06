@@ -47,9 +47,9 @@ algorithms (`oct`, `HS*`, `hmac-sha256`) are rejected: every scheme here
 distributes a public key, and a shared secret handed to the verifier proves
 nothing.
 
-`ML-DSA-*` and the `AKP` key type are recognized and declined with
-`unsupported_algorithm` rather than failing as malformed. WebCrypto cannot
-implement them.
+`ML-DSA-*` and the `AKP` key type are recognized, and declined with
+`unsupported_algorithm` rather than failing as malformed where the runtime's
+WebCrypto does not implement them (see [ML-DSA keys](#ml-dsa-keys)).
 
 ## The `alg` signature parameter is not used
 
@@ -94,9 +94,10 @@ if (result.signatureError?.error === 'unsupported_algorithm') {
 }
 ```
 
-Defaults to every algorithm the library implements in the runtime it runs in
-(`availableAlgorithms()`: `SUPPORTED_ALGORITHMS`, plus ML-DSA-65 and ML-DSA-87
-where WebCrypto implements them), so omitting it changes nothing. Narrow it to decline an
+Defaults to `DEFAULT_ALGORITHMS`, as far as the runtime implements them
+(`defaultAlgorithms()`: `SUPPORTED_ALGORITHMS`, plus ML-DSA-65 and ML-DSA-87
+where WebCrypto implements them), so omitting it changes nothing. ML-DSA-44
+is accepted only when named. Narrow it to decline an
 algorithm by policy — refusing RSASSA-PKCS1-v1_5 while still implementing it,
 say. Declining by policy and not implementing at all report the same code;
 the difference is only which set you advertise.
@@ -225,11 +226,16 @@ try {
 
 ## ML-DSA keys
 
-ML-DSA-65 and ML-DSA-87 (RFC 9964 `AKP` keys) are signed and verified where
-the runtime's WebCrypto implements them (Node.js 24.7 and later), and declined
+ML-DSA-44, ML-DSA-65 and ML-DSA-87 (RFC 9964 `AKP` keys) are signed and
+verified where the runtime's WebCrypto implements them (Node.js 24.7 and later;
+Cloudflare Workers with the `webcrypto_modern_algorithms` compatibility flag),
+and declined
 as `unsupported_algorithm` elsewhere, as all ML-DSA keys were before. An `AKP`
 key must carry `alg` and `pub`, of the length its parameter set fixes, and no
-`crv`. ML-DSA-44 is still declined.
+`crv`. ML-DSA-44, NIST security category 2, is opt-in: `verify()` accepts it
+only when `supportedAlgorithms` names it (`OPT_IN_ALGORITHMS`).
+`UNIMPLEMENTED_ALGORITHMS`, an internal list never exported from the
+package, is gone: what a runtime lacks is detected rather than listed.
 
 ## Not yet implemented
 

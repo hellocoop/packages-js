@@ -9,7 +9,7 @@
  * keys, whose curve does not fix the hash.
  */
 
-import { AlgorithmParams } from '../types.js'
+import type { AlgorithmParams, SignatureAlgorithm } from '../types.js'
 import { invalidKey, unsupportedAlgorithm } from '../errors.js'
 
 interface AlgorithmSpec {
@@ -86,13 +86,19 @@ export const FULLY_SPECIFIED_ALGORITHMS: Readonly<
 /**
  * ML-DSA (FIPS 204) parameter sets, as JOSE registers them (RFC 9964): an
  * `AKP` key whose `alg` names the parameter set, with its public key in `pub`.
- * WebCrypto implements them only in some runtimes (Node.js 24.7 and later),
- * so each is used only where `isAlgorithmAvailable` finds it, and declined as
- * unsupported_algorithm elsewhere.
+ * WebCrypto implements them only in some runtimes (Node.js 24.7 and later;
+ * Cloudflare Workers with the `webcrypto_modern_algorithms` compatibility
+ * flag), so each is used only where `isAlgorithmAvailable` finds it, and
+ * declined as unsupported_algorithm elsewhere.
  */
 export const ML_DSA_ALGORITHMS: Readonly<
     Record<string, AlgorithmSpec & { publicKeyBytes: number }>
 > = {
+    'ML-DSA-44': {
+        kty: 'AKP',
+        params: { name: 'ML-DSA-44' },
+        publicKeyBytes: 1312,
+    },
     'ML-DSA-65': {
         kty: 'AKP',
         params: { name: 'ML-DSA-65' },
@@ -150,12 +156,42 @@ export const ALL_ALGORITHMS: readonly string[] = Object.freeze([
 
 /**
  * Every algorithm this implementation can verify in this runtime:
- * SUPPORTED_ALGORITHMS and the ML-DSA parameter sets WebCrypto implements here.
+ * SUPPORTED_ALGORITHMS and the ML-DSA parameter sets WebCrypto implements
+ * here, ML-DSA-44 included. What verify() accepts by default is
+ * `defaultAlgorithms()`.
  */
 export async function availableAlgorithms(): Promise<string[]> {
     const mlDsa = Object.keys(ML_DSA_ALGORITHMS)
     const found = await Promise.all(mlDsa.map(isAlgorithmAvailable))
     return [...SUPPORTED_ALGORITHMS, ...mlDsa.filter((_, i) => found[i])]
+}
+
+/**
+ * Algorithms implemented here that verify() accepts only when the caller names
+ * them in `supportedAlgorithms`. ML-DSA-44 is NIST security category 2, below
+ * what current guidance recommends (ML-DSA-65, or ML-DSA-87, which CNSA 2.0
+ * requires), so a verifier opts in to it rather than accepting it unasked.
+ */
+export const OPT_IN_ALGORITHMS: ReadonlySet<string> = new Set(['ML-DSA-44'])
+
+/**
+ * What verify() accepts when `supportedAlgorithms` is not given, in any
+ * runtime: every algorithm implemented here except OPT_IN_ALGORITHMS. An
+ * ML-DSA parameter set is accepted only where `isAlgorithmAvailable` finds it;
+ * `defaultAlgorithms()` gives the set for this runtime.
+ */
+export const DEFAULT_ALGORITHMS: readonly SignatureAlgorithm[] = Object.freeze(
+    ALL_ALGORITHMS.filter(
+        (alg) => !OPT_IN_ALGORITHMS.has(alg),
+    ) as SignatureAlgorithm[],
+)
+
+/** What verify() accepts by default in this runtime: DEFAULT_ALGORITHMS it implements. */
+export async function defaultAlgorithms(): Promise<SignatureAlgorithm[]> {
+    const found = await Promise.all(
+        DEFAULT_ALGORITHMS.map(isAlgorithmAvailable),
+    )
+    return DEFAULT_ALGORITHMS.filter((_, i) => found[i])
 }
 
 /**
@@ -174,14 +210,6 @@ export const SYMMETRIC_ALGORITHMS: ReadonlySet<string> = new Set([
     'HS384',
     'HS512',
     'hmac-sha256',
-])
-
-/**
- * Fully-specified identifiers that are valid but not implemented here, so
- * they are declined rather than rejected as malformed.
- */
-export const UNIMPLEMENTED_ALGORITHMS: ReadonlySet<string> = new Set([
-    'ML-DSA-44',
 ])
 
 /** Key members each key type requires. */
@@ -230,14 +258,6 @@ export function determineAlgorithm(jwk: JsonWebKey): AlgorithmParams {
     if (POLYMORPHIC_ALGORITHMS.has(alg)) {
         throw invalidKey(
             `Polymorphic algorithm identifier "${alg}" is not permitted. Use a fully-specified identifier such as Ed25519 or Ed448 (RFC 9864)`,
-        )
-    }
-
-    // Declining is a capability statement, not a parse failure, so it reports
-    // unsupported_algorithm.
-    if (UNIMPLEMENTED_ALGORITHMS.has(alg)) {
-        throw unsupportedAlgorithm(
-            `Algorithm "${alg}" (kty "${jwk.kty}") is not implemented by this verifier`,
         )
     }
 
@@ -447,6 +467,7 @@ export type GeneratableAlgorithm =
     | 'ES256'
     | 'ES384'
     | 'ES512'
+    | 'ML-DSA-44'
     | 'ML-DSA-65'
     | 'ML-DSA-87'
 

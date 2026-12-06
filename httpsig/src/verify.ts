@@ -13,7 +13,7 @@ import {
     verify as cryptoVerify,
     getAlgorithmFromJwk,
     validateJwk,
-    ALL_ALGORITHMS,
+    DEFAULT_ALGORITHMS,
     isAlgorithmAvailable,
 } from './utils/crypto.js'
 import {
@@ -391,8 +391,10 @@ export async function verify(
     // An algorithm this runtime's WebCrypto lacks (an ML-DSA parameter set,
     // on most runtimes) is never accepted, configured or not. Whether it has
     // one is asked only when a key or a rejection needs the answer, so a
-    // verifier that never meets an ML-DSA key never probes for it.
-    const configured: readonly string[] = supportedAlgorithms ?? ALL_ALGORITHMS
+    // verifier that never meets an ML-DSA key never probes for it. Unless the
+    // caller names it, ML-DSA-44 (OPT_IN_ALGORITHMS) is not accepted.
+    const configured: readonly string[] =
+        supportedAlgorithms ?? DEFAULT_ALGORITHMS
     const isAccepted = async (alg: string) =>
         configured.includes(alg) && (await isAlgorithmAvailable(alg))
     const acceptedNow = async () => {

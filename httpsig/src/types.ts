@@ -162,9 +162,10 @@ export interface VerifyOptions {
      * reported back on the result as `acceptSignatureAlg` so the caller can
      * send it in an Accept-Signature-Alg response header.
      *
-     * Defaults to every algorithm this implementation can verify in this
-     * runtime (`availableAlgorithms()`: SUPPORTED_ALGORITHMS, and ML-DSA-65
-     * and ML-DSA-87 where WebCrypto implements them). Narrow it to decline
+     * Defaults to DEFAULT_ALGORITHMS, which this runtime can verify
+     * (`defaultAlgorithms()`): SUPPORTED_ALGORITHMS, and ML-DSA-65 and
+     * ML-DSA-87 where WebCrypto implements them. ML-DSA-44 is accepted only
+     * when named here (OPT_IN_ALGORITHMS: NIST security category 2). Narrow it to decline
      * algorithms by policy -- for example to accept Ed25519 only, or to refuse
      * RSASSA-PKCS1-v1_5. An algorithm this runtime cannot verify is left out
      * even when named here.
@@ -354,6 +355,7 @@ export type SignatureAlgorithm =
     | 'RS256'
     | 'RS384'
     | 'RS512'
+    | 'ML-DSA-44'
     | 'ML-DSA-65'
     | 'ML-DSA-87'
 

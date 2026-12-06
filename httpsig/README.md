@@ -276,8 +276,9 @@ interface VerifyOptions {
     // verify once more if the key under that kid changed (default: false)
     refreshOnVerifyFailure?: boolean
 
-    // Algorithms this verifier accepts (default: availableAlgorithms(), i.e.
-    // SUPPORTED_ALGORITHMS plus ML-DSA-65 and ML-DSA-87 where WebCrypto has them)
+    // Algorithms this verifier accepts (default: DEFAULT_ALGORITHMS, i.e.
+    // SUPPORTED_ALGORITHMS plus ML-DSA-65 and -87 where WebCrypto has them;
+    // ML-DSA-44 only when named here)
     supportedAlgorithms?: SignatureAlgorithm[]
 
     // AAuth HTTPSig profile (Section 10.3) enforcement: when true, a request
@@ -805,15 +806,17 @@ We support the two most widely recommended algorithms from the [IANA HTTP Messag
 
 ### ML-DSA (post-quantum)
 
-**ML-DSA-65** and **ML-DSA-87** (FIPS 204) are supported as JOSE algorithms
-([RFC 9964](https://www.rfc-editor.org/rfc/rfc9964)) wherever the runtime's
-WebCrypto implements them: Node.js 24.7 and later (where Node.js still marks
-them experimental and prints an `ExperimentalWarning` on first use). As
+**ML-DSA-44**, **ML-DSA-65** and **ML-DSA-87** (FIPS 204) are supported as
+JOSE algorithms ([RFC 9964](https://www.rfc-editor.org/rfc/rfc9964)) wherever
+the runtime's WebCrypto implements them: Node.js 24.7 and later (where Node.js
+still marks them experimental and prints an `ExperimentalWarning` on first
+use), and Cloudflare Workers with the `webcrypto_modern_algorithms`
+compatibility flag. As
 [RFC 9421 §3.3.7](https://www.rfc-editor.org/rfc/rfc9421#section-3.3.7)
 allows for any JWS algorithm, the key names the algorithm and no `alg`
 signature parameter is sent. The key is an `AKP` JWK whose `alg` names the
-parameter set and whose `pub` is the public key (1952 bytes for ML-DSA-65,
-2592 for ML-DSA-87); a private JWK carries `priv`, never sent.
+parameter set and whose `pub` is the public key (1312 bytes for ML-DSA-44,
+1952 for ML-DSA-65, 2592 for ML-DSA-87); a private JWK carries `priv`, never sent.
 
 ```js
 import { generateKeyPair, fetch } from '@hellocoop/httpsig'
@@ -829,7 +832,28 @@ first time a key or a rejection needs it; a verifier that never sees an ML-DSA
 key never probes. Where a parameter set is missing it is declined as
 `unsupported_algorithm`, as before, and never listed in `acceptSignatureAlg`.
 `availableAlgorithms()` returns what this runtime can verify, and
-`isAlgorithmAvailable(alg)` answers for one. ML-DSA-44 is still declined.
+`isAlgorithmAvailable(alg)` answers for one. An `AKP` key naming any other
+algorithm is declined too.
+
+**ML-DSA-44 is opt-in.** It is NIST security category 2, below what current
+guidance recommends: ML-DSA-65, or ML-DSA-87, which CNSA 2.0 requires. So
+`verify()` accepts ML-DSA-65 and ML-DSA-87 by default (where available) but
+ML-DSA-44 only when you name it, and only then lists it in
+`acceptSignatureAlg`. Signing with an ML-DSA-44 key, and
+`generateKeyPair({ algorithm: 'ML-DSA-44' })`, work whenever you ask for them.
+
+```js
+import { verify, DEFAULT_ALGORITHMS } from '@hellocoop/httpsig'
+
+const result = await verify(request, {
+    supportedAlgorithms: [...DEFAULT_ALGORITHMS, 'ML-DSA-44'],
+})
+```
+
+`DEFAULT_ALGORITHMS` is the default accepted set (every algorithm implemented
+here except `OPT_IN_ALGORITHMS`), `defaultAlgorithms()` the part of it this
+runtime can verify, and `availableAlgorithms()` everything this runtime can
+verify, ML-DSA-44 included.
 
 ## Structured Fields (RFC 8941)
 

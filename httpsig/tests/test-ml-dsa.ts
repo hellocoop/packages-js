@@ -1,5 +1,5 @@
 /**
- * ML-DSA-65 and ML-DSA-87 (FIPS 204, JOSE per RFC 9964)
+ * ML-DSA-44, ML-DSA-65 and ML-DSA-87 (FIPS 204, JOSE per RFC 9964)
  *
  * RFC 9421 Section 3.3.7 lets a signature use any JWS algorithm, the key
  * naming it; RFC 9964 registers the ML-DSA parameter sets as JWS algorithms
@@ -20,12 +20,22 @@ import {
     createKeyResolver,
     calculateThumbprint,
     SUPPORTED_ALGORITHMS,
+    DEFAULT_ALGORITHMS,
+    OPT_IN_ALGORITHMS,
+    defaultAlgorithms,
 } from '../src/index.js'
 import { determineAlgorithm } from '../src/utils/crypto.js'
-import type { SignatureKeyType } from '../src/types.js'
+import type { SignatureAlgorithm, SignatureKeyType } from '../src/types.js'
 
 const PARAMETER_SETS = [
-    // RFC 9964 Appendix A.1: the all-zero seed's key, and its kid (thumbprint).
+    // RFC 9964 Appendix A.1: the all-zero seed's keys, and their kids (thumbprints).
+    {
+        alg: 'ML-DSA-44',
+        oid: 0x11,
+        kid: 'T4xl70S7MT6Zeq6r9V9fPJGVn76wfnXJ21-gyo0Gu6o',
+        pubBytes: 1312,
+        sigBytes: 2420,
+    },
     {
         alg: 'ML-DSA-65',
         oid: 0x12,
@@ -138,11 +148,56 @@ test('ML-DSA: availableAlgorithms() adds a parameter set only where WebCrypto ha
         // The runtime-independent list never names it.
         assert.ok(!SUPPORTED_ALGORITHMS.includes(alg))
     }
-    assert.strictEqual(await isAlgorithmAvailable('ML-DSA-44'), false)
+    assert.strictEqual(await isAlgorithmAvailable('SLH-DSA-SHA2-128s'), false)
+})
+
+test('ML-DSA: verify() accepts ML-DSA-65 and ML-DSA-87 by default, ML-DSA-44 only when named', async (t) => {
+    assert.ok(!DEFAULT_ALGORITHMS.includes('ML-DSA-44'))
+    assert.ok(DEFAULT_ALGORITHMS.includes('ML-DSA-65'))
+    assert.ok(DEFAULT_ALGORITHMS.includes('ML-DSA-87'))
+    const defaults = await defaultAlgorithms()
+    assert.ok(!defaults.includes('ML-DSA-44'))
+    for (const alg of ['ML-DSA-65', 'ML-DSA-87'] as const)
+        assert.strictEqual(
+            defaults.includes(alg),
+            await isAlgorithmAvailable(alg),
+        )
+    if (!(await isAlgorithmAvailable('ML-DSA-44'))) {
+        t.skip('ML-DSA-44 is not implemented by this runtime')
+        return
+    }
+    // availableAlgorithms() is what the runtime implements, ML-DSA-44 included.
+    assert.ok((await availableAlgorithms()).includes('ML-DSA-44'))
+    const { privateJwk } = await mlDsaKeyPair('ML-DSA-44')
+    const request = await signed(privateJwk, { type: 'hwk' })
+    const refused = await verify(request)
+    assert.strictEqual(refused.verified, false)
+    assert.strictEqual(refused.signatureError?.error, 'unsupported_algorithm')
+    assert.ok(!refused.acceptSignatureAlg?.includes('ML-DSA-44'))
+    assert.deepStrictEqual(refused.acceptSignatureAlg, defaults)
+    const opted = await verify(request, {
+        supportedAlgorithms: [...DEFAULT_ALGORITHMS, 'ML-DSA-44'],
+    })
+    assert.strictEqual(opted.verified, true, opted.error)
+    // Named, it is advertised when another algorithm is refused.
+    const { privateJwk: pq87 } = await mlDsaKeyPair('ML-DSA-87')
+    const other = await verify(await signed(pq87, { type: 'hwk' }), {
+        supportedAlgorithms: ['Ed25519', 'ML-DSA-44'],
+    })
+    assert.deepStrictEqual(other.acceptSignatureAlg, ['Ed25519', 'ML-DSA-44'])
 })
 
 for (const set of PARAMETER_SETS) {
     const { alg } = set
+    // ML-DSA-44 is opt-in: verified only when supportedAlgorithms names it.
+    const accept = OPT_IN_ALGORITHMS.has(alg)
+        ? {
+              supportedAlgorithms: [
+                  ...DEFAULT_ALGORITHMS,
+                  alg as SignatureAlgorithm,
+              ],
+          }
+        : {}
 
     test(`${alg}: signs and verifies with hwk, jwt and jwks_uri`, async (t) => {
         if (!(await isAlgorithmAvailable(alg))) {
@@ -161,7 +216,7 @@ for (const set of PARAMETER_SETS) {
             Buffer.from(signature, 'base64').length,
             set.sigBytes,
         )
-        const viaHwk = await verify(hwk)
+        const viaHwk = await verify(hwk, accept)
         assert.strictEqual(viaHwk.verified, true, viaHwk.error)
         assert.strictEqual(
             viaHwk.thumbprint,
@@ -174,6 +229,7 @@ for (const set of PARAMETER_SETS) {
                 type: 'jwt',
                 jwt: assertion(publicJwk),
             }),
+            accept,
         )
         assert.strictEqual(viaJwt.verified, true, viaJwt.error)
 
@@ -196,7 +252,7 @@ for (const set of PARAMETER_SETS) {
                 dwk: 'aauth-agent.json',
                 kid: 'pq-1',
             }),
-            { keyResolver },
+            { keyResolver, ...accept },
         )
         assert.strictEqual(viaJwks.verified, true, viaJwks.error)
     })
@@ -208,11 +264,11 @@ for (const set of PARAMETER_SETS) {
         }
         const { privateJwk } = await mlDsaKeyPair(alg)
         const request = await signed(privateJwk, { type: 'hwk' }, '{"a":1}')
-        assert.strictEqual((await verify(request)).verified, true)
-        const tampered = await verify({ ...request, body: '{"a":2}' })
+        assert.strictEqual((await verify(request, accept)).verified, true)
+        const tampered = await verify({ ...request, body: '{"a":2}' }, accept)
         assert.strictEqual(tampered.verified, false)
         // Same headers, another signature base: the signature itself fails.
-        const moved = await verify({ ...request, path: '/other' })
+        const moved = await verify({ ...request, path: '/other' }, accept)
         assert.strictEqual(moved.verified, false)
     })
 
@@ -277,24 +333,32 @@ for (const set of PARAMETER_SETS) {
 }
 
 test('ML-DSA: a key whose alg and key material disagree is refused', async (t) => {
-    if (
-        !(await isAlgorithmAvailable('ML-DSA-65')) ||
-        !(await isAlgorithmAvailable('ML-DSA-87'))
-    ) {
-        t.skip('ML-DSA-65 and ML-DSA-87 are not both implemented here')
-        return
+    const sets = PARAMETER_SETS.map((set) => set.alg)
+    for (const alg of sets) {
+        if (!(await isAlgorithmAvailable(alg))) {
+            t.skip(`${alg} is not implemented by this runtime's WebCrypto`)
+            return
+        }
     }
-    const { publicJwk: pub65 } = await mlDsaKeyPair('ML-DSA-65')
-    const { publicJwk: pub87 } = await mlDsaKeyPair('ML-DSA-87')
+    const pubs: Record<string, JsonWebKey> = {}
+    for (const alg of sets) pubs[alg] = (await mlDsaKeyPair(alg)).publicJwk
     const invalid = (jwk: Record<string, unknown>, why: RegExp) =>
         assert.throws(
             () => determineAlgorithm(jwk as JsonWebKey),
             (err: Error & { code?: string }) =>
                 err.code === 'invalid_key' && why.test(err.message),
         )
-    // An ML-DSA-65 public key labelled ML-DSA-87, and the reverse.
-    invalid({ ...pub65, alg: 'ML-DSA-87' }, /2592-byte ML-DSA-87/)
-    invalid({ ...pub87, alg: 'ML-DSA-65' }, /1952-byte ML-DSA-65/)
+    // Each parameter set's public key labelled as each other one.
+    for (const { alg: labelled, pubBytes } of PARAMETER_SETS) {
+        for (const actual of sets) {
+            if (actual === labelled) continue
+            invalid(
+                { ...pubs[actual], alg: labelled },
+                new RegExp(`${pubBytes}-byte ${labelled}`),
+            )
+        }
+    }
+    const pub65 = pubs['ML-DSA-65']
     // alg bound to kty, both ways.
     invalid(
         { kty: 'OKP', crv: 'Ed25519', x: 'AAAA', alg: 'ML-DSA-65' },
@@ -317,8 +381,8 @@ test('ML-DSA: a key whose alg and key material disagree is refused', async (t) =
     assert.strictEqual(result.signatureError?.error, 'invalid_key')
 })
 
-test('ML-DSA-44 and unknown AKP algorithms are still declined, not rejected', async () => {
-    for (const alg of ['ML-DSA-44', 'SLH-DSA-SHA2-128s']) {
+test('AKP algorithms other than ML-DSA are declined, not rejected', async () => {
+    for (const alg of ['SLH-DSA-SHA2-128s', 'ML-DSA-99']) {
         assert.throws(
             () =>
                 determineAlgorithm({

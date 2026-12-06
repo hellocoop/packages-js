@@ -135,11 +135,11 @@ function setupMixedJwks(
 ) {
     const originalFetch = globalThis.fetch
 
-    // An ML-DSA key. kty "AKP" (RFC 9964) is not implemented here, and the
-    // value is not even well formed -- the point is that it is never touched.
+    // An AKP key for an algorithm not implemented here (SLH-DSA), whose value
+    // is not even well formed -- the point is that it is never touched.
     const mlDsaKey = {
         kty: 'AKP',
-        alg: 'ML-DSA-44',
+        alg: 'SLH-DSA-SHA2-128s',
         pub: 'not-real-key-material',
         kid: 'pq-key',
         use: 'sig',
@@ -210,7 +210,7 @@ for (const order of ['first', 'last'] as const) {
             assert.strictEqual(
                 result.verified,
                 true,
-                `An ML-DSA key elsewhere in the JWKS must not prevent verification: ${result.error}`,
+                `An unimplemented key elsewhere in the JWKS must not prevent verification: ${result.error}`,
             )
             assert.strictEqual(result.publicKey.alg, 'Ed25519')
         } finally {

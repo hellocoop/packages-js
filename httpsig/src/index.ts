@@ -71,6 +71,9 @@ export {
     ML_DSA_ALGORITHMS,
     availableAlgorithms,
     isAlgorithmAvailable,
+    DEFAULT_ALGORITHMS,
+    defaultAlgorithms,
+    OPT_IN_ALGORITHMS,
 } from './utils/crypto.js'
 export type {
     GenerateKeyPairOptions,
