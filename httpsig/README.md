@@ -279,6 +279,11 @@ interface VerifyOptions {
     // Algorithms this verifier accepts (default: SUPPORTED_ALGORITHMS)
     supportedAlgorithms?: SignatureAlgorithm[]
 
+    // Smallest RSA modulus accepted, in bits (default: 2048, the RFC 7518
+    // Section 3.3 floor). A smaller key fails with invalid_key. A value
+    // below 2048 throws a TypeError.
+    minRsaModulusLength?: number
+
     // AAuth HTTPSig profile (Section 10.3) enforcement: when true, a request
     // with a body fails verification unless the signature covers
     // content-digest and the digest validates against the body
@@ -634,6 +639,9 @@ Generated headers (RFC 8941 Dictionary format):
 Signature-Key: sig=hwk;kty="OKP";crv="Ed25519";x="JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs"
 ```
 
+An ML-DSA key (`kty="AKP"`) carries `alg` and `pub`. Its public key is 1,312
+to 2,592 bytes, so the header is several kilobytes.
+
 **Use cases:**
 
 - Privacy-preserving agents
@@ -789,18 +797,27 @@ Signature-Key: sig=jwks_uri;id="https://agent.example";kid="key-1";well-known="a
 
 ## Supported Algorithms
 
-We support the two most widely recommended algorithms from the [IANA HTTP Message Signatures registry](https://www.iana.org/assignments/http-message-signature/http-message-signature.xhtml):
+The algorithm comes from the key's JWK `alg` member, which must be a
+fully-specified JOSE identifier (RFC 9864). It is never derived from `kty` or
+`crv`.
 
-- **Ed25519** (`ed25519`) - EdDSA with Curve25519 - **Recommended**
+| `alg`                                                | `kty` | Notes                                                                                                         |
+| ---------------------------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------- |
+| `Ed25519`, `Ed448`                                   | `OKP` | Cloudflare Workers has no Ed448                                                                               |
+| `ES256`, `ES384`, `ES512`                            | `EC`  |                                                                                                               |
+| `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512` | `RSA` | Modulus of at least 2048 bits (RFC 7518 Section 3.3); see `minRsaModulusLength`                               |
+| `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`                | `AKP` | RFC 9964. Node 24.7 or later, or Cloudflare Workers with the `webcrypto_modern_algorithms` compatibility flag |
 
-    - Fast, secure, deterministic
-    - Small signatures (64 bytes)
-    - Perfect interoperability
+`SUPPORTED_ALGORITHMS` lists them all. Pass `supportedAlgorithms` to verify()
+to accept fewer.
 
-- **ES256** (`ecdsa-p256-sha256`) - ECDSA with P-256 and SHA-256
-    - Industry standard (JWT, WebAuthn)
-    - Widely supported
-    - Perfect interoperability
+A runtime without an algorithm's WebCrypto support (ML-DSA on Node before
+24.7, Ed448 on Workers) fails verification with `unsupported_algorithm` rather
+than `invalid_key`. List only what your runtime verifies in
+`supportedAlgorithms`, so Accept-Signature-Alg stays accurate.
+
+The JWK thumbprint of an ML-DSA key is computed over `alg`, `kty` and `pub`
+(RFC 9964).
 
 ## Structured Fields (RFC 8941)
 
@@ -970,6 +987,7 @@ differ from the `jwks_uri` scheme's.
 - All cryptographic material is validated before use
 - JWK structure and parameters are verified
 - Algorithm/key type mismatches are rejected
+- RSA keys under 2048 bits are rejected (`minRsaModulusLength` raises the floor)
 
 ## Testing
 
@@ -1002,6 +1020,9 @@ This implementation follows:
 - [RFC 9530: Digest Fields](https://datatracker.ietf.org/doc/html/rfc9530)
 - [RFC 7515: JSON Web Signature (JWS)](https://datatracker.ietf.org/doc/html/rfc7515)
 - [RFC 7517: JSON Web Key (JWK)](https://datatracker.ietf.org/doc/html/rfc7517)
+- [RFC 7518: JSON Web Algorithms (JWA)](https://datatracker.ietf.org/doc/html/rfc7518)
+- [RFC 9864: Fully-Specified Algorithms for JOSE and COSE](https://datatracker.ietf.org/doc/html/rfc9864)
+- [RFC 9964](https://datatracker.ietf.org/doc/html/rfc9964) (ML-DSA in JOSE)
 - [RFC 7800: Proof-of-Possession Key Semantics for JWTs](https://datatracker.ietf.org/doc/html/rfc7800)
 - [Signature-Key Header Proposal](https://github.com/DickHardt/signature-key)
 

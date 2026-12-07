@@ -169,6 +169,15 @@ export interface VerifyOptions {
     supportedAlgorithms?: SignatureAlgorithm[]
 
     /**
+     * The smallest RSA modulus, in bits, this verifier accepts on any key it
+     * verifies with (default: 2048). RFC 7518 Section 3.3 requires 2048 bits
+     * or more for RS256 and PS256 and their larger-hash variants, so a value
+     * below 2048 is refused with a TypeError. Raise it to require larger keys.
+     * A smaller key fails with `invalid_key`.
+     */
+    minRsaModulusLength?: number
+
+    /**
      * When true, a request with a body fails verification unless the
      * signature covers `content-digest` (and the digest validates against
      * the body). This is how a PS or AS enforces the AAuth HTTPSig profile
@@ -270,6 +279,8 @@ export interface HwkValue {
     y?: string
     n?: string
     e?: string
+    /** AKP (ML-DSA) public key, RFC 9964. */
+    pub?: string
 }
 
 export interface JwtValue {
@@ -351,6 +362,9 @@ export type SignatureAlgorithm =
     | 'RS256'
     | 'RS384'
     | 'RS512'
+    | 'ML-DSA-44'
+    | 'ML-DSA-65'
+    | 'ML-DSA-87'
 
 /**
  * Algorithm parameters for signing

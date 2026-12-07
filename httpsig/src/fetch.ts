@@ -12,6 +12,7 @@ import {
 import {
     importPrivateKey,
     getPublicJwk,
+    hasPrivateKeyMaterial,
     sign as cryptoSign,
     getAlgorithmFromJwk,
     validateJwk,
@@ -153,7 +154,7 @@ export async function fetch(
     let privateKey: CryptoKey
     let algorithm: ReturnType<typeof getAlgorithmFromJwk>
 
-    if (signingKey.d) {
+    if (hasPrivateKeyMaterial(signingKey)) {
         // Full private JWK — import it
         privateKey = await importPrivateKey(signingKey)
         algorithm = getAlgorithmFromJwk(signingKey)

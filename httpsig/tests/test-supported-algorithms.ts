@@ -135,18 +135,22 @@ function setupMixedJwks(
 ) {
     const originalFetch = globalThis.fetch
 
-    // An ML-DSA key. kty "AKP" (RFC 9964) is not implemented here, and the
-    // value is not even well formed -- the point is that it is never touched.
-    const mlDsaKey = {
-        kty: 'AKP',
-        alg: 'ML-DSA-44',
-        pub: 'not-real-key-material',
-        kid: 'pq-key',
+    // An ES256K key (RFC 8812): a registered, fully-specified algorithm that
+    // WebCrypto does not implement. The value is not even well formed -- the
+    // point is that it is never touched.
+    const unimplementedKey = {
+        kty: 'EC',
+        crv: 'secp256k1',
+        alg: 'ES256K',
+        x: 'not-real-key-material',
+        y: 'not-real-key-material',
+        kid: 'unimplemented-key',
         use: 'sig',
     }
     const ed = { ...usableKey, kid: 'classical-key', use: 'sig' }
 
-    const keys = order === 'first' ? [mlDsaKey, ed] : [ed, mlDsaKey]
+    const keys =
+        order === 'first' ? [unimplementedKey, ed] : [ed, unimplementedKey]
 
     globalThis.fetch = (async (url: string | URL | Request) => {
         const u = typeof url === 'string' ? url : url.toString()
@@ -210,7 +214,7 @@ for (const order of ['first', 'last'] as const) {
             assert.strictEqual(
                 result.verified,
                 true,
-                `An ML-DSA key elsewhere in the JWKS must not prevent verification: ${result.error}`,
+                `An unimplemented key elsewhere in the JWKS must not prevent verification: ${result.error}`,
             )
             assert.strictEqual(result.publicKey.alg, 'Ed25519')
         } finally {
@@ -233,7 +237,7 @@ test('JWKS: selecting the unimplemented key itself is declined, not a crash', as
             signatureKey: {
                 type: 'jwks_uri',
                 id: issuer,
-                kid: 'pq-key',
+                kid: 'unimplemented-key',
                 dwk: 'test-metadata',
             },
             dryRun: true,

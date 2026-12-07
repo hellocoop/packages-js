@@ -10,6 +10,8 @@ import {
 } from './types.js'
 import {
     importPublicKey,
+    checkMinRsaModulusLength,
+    MIN_RSA_MODULUS_LENGTH,
     verify as cryptoVerify,
     getAlgorithmFromJwk,
     validateJwk,
@@ -257,6 +259,7 @@ const JKT_JWT_TYPES: Record<
 async function verifyJktJwt(
     jwtString: string,
     maxClockSkew: number,
+    minRsaModulusLength: number,
 ): Promise<{
     header: any
     payload: any
@@ -307,7 +310,9 @@ async function verifyJktJwt(
 
     // 6. Verify JWT signature using the identity key
     validateJwk(identityJwk)
-    const identityPublicKey = await importPublicKey(identityJwk)
+    const identityPublicKey = await importPublicKey(identityJwk, {
+        minRsaModulusLength,
+    })
     const algorithm = getAlgorithmFromJwk(identityJwk)
 
     // JWT signature is over header.payload (first two parts)
@@ -380,6 +385,12 @@ export async function verify(
         requireContentDigest = false,
         refreshOnVerifyFailure = false,
     } = options
+
+    // A floor below RFC 7518's is a configuration error: thrown, not
+    // reported as a verification failure.
+    const minRsaModulusLength = checkMinRsaModulusLength(
+        options.minRsaModulusLength ?? MIN_RSA_MODULUS_LENGTH,
+    )
 
     // Key discovery for the jwks_uri scheme. The caller's resolver when one
     // is given; otherwise the built-in one on the in-memory store.
@@ -484,7 +495,11 @@ export async function verify(
                 ephemeralKey,
                 identityKey,
                 identityThumbprint,
-            } = await verifyJktJwt(jwtValue.jwt, maxClockSkew)
+            } = await verifyJktJwt(
+                jwtValue.jwt,
+                maxClockSkew,
+                minRsaModulusLength,
+            )
             publicJwk = ephemeralKey
             jktJwtData = {
                 header,
@@ -661,7 +676,9 @@ export async function verify(
         let thumbprint = await calculateThumbprint(publicJwk)
 
         // Import public key and verify
-        const publicKey = await importPublicKey(publicJwk)
+        const publicKey = await importPublicKey(publicJwk, {
+            minRsaModulusLength,
+        })
         const algorithm = getAlgorithmFromJwk(publicJwk)
         let isValid = await cryptoVerify(
             signatureBaseBytes,
@@ -689,7 +706,9 @@ export async function verify(
                     isValid = await cryptoVerify(
                         signatureBaseBytes,
                         signature,
-                        await importPublicKey(refreshed),
+                        await importPublicKey(refreshed, {
+                            minRsaModulusLength,
+                        }),
                         getAlgorithmFromJwk(refreshed),
                     )
                     if (isValid) {
