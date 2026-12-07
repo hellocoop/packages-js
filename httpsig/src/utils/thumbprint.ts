@@ -66,6 +66,22 @@ export async function calculateThumbprint(
             break
         }
 
+        case 'AKP': {
+            // Required: alg, kty, pub (in lexicographic order). RFC 9964:
+            // the parameter set is part of the key's identity, so alg is a
+            // thumbprint member.
+            const { pub } = jwk as JsonWebKey & { pub?: string }
+            if (!jwk.alg || !pub) {
+                throw new Error('AKP key missing required fields (alg, pub)')
+            }
+            canonical = JSON.stringify({
+                alg: jwk.alg,
+                kty: jwk.kty,
+                pub,
+            })
+            break
+        }
+
         default:
             throw new Error(`Unsupported key type: ${jwk.kty}`)
     }

@@ -81,7 +81,30 @@ export const FULLY_SPECIFIED_ALGORITHMS: Readonly<
         kty: 'RSA',
         params: { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-512' },
     },
+    // ML-DSA (FIPS 204) in JOSE, RFC 9964. AKP has no curve: the parameter
+    // set is named by alg alone. Needs a runtime with WebCrypto ML-DSA: Node
+    // 24.7 or later, or Cloudflare Workers with the
+    // webcrypto_modern_algorithms compatibility flag. Elsewhere the import
+    // fails and verification reports unsupported_algorithm.
+    'ML-DSA-44': {
+        kty: 'AKP',
+        params: { name: 'ML-DSA-44' },
+    },
+    'ML-DSA-65': {
+        kty: 'AKP',
+        params: { name: 'ML-DSA-65' },
+    },
+    'ML-DSA-87': {
+        kty: 'AKP',
+        params: { name: 'ML-DSA-87' },
+    },
 }
+
+/**
+ * The smallest RSA modulus a verifier accepts by default, in bits. RFC 7518
+ * Section 3.3: "A key of size 2048 bits or larger MUST be used".
+ */
+export const MIN_RSA_MODULUS_LENGTH = 2048
 
 /**
  * Every algorithm this implementation can verify. A deployment accepting a
@@ -109,21 +132,12 @@ export const SYMMETRIC_ALGORITHMS: ReadonlySet<string> = new Set([
     'hmac-sha256',
 ])
 
-/**
- * Fully-specified identifiers that are valid but that WebCrypto cannot
- * implement, so they are declined rather than rejected as malformed.
- */
-export const UNIMPLEMENTED_ALGORITHMS: ReadonlySet<string> = new Set([
-    'ML-DSA-44',
-    'ML-DSA-65',
-    'ML-DSA-87',
-])
-
 /** Key members each key type requires. */
 const REQUIRED_MEMBERS: Record<string, string[]> = {
     OKP: ['crv', 'x'],
     EC: ['crv', 'x', 'y'],
     RSA: ['n', 'e'],
+    AKP: ['pub'],
 }
 
 /**
@@ -165,15 +179,6 @@ export function determineAlgorithm(jwk: JsonWebKey): AlgorithmParams {
     if (POLYMORPHIC_ALGORITHMS.has(alg)) {
         throw invalidKey(
             `Polymorphic algorithm identifier "${alg}" is not permitted. Use a fully-specified identifier such as Ed25519 or Ed448 (RFC 9864)`,
-        )
-    }
-
-    // AKP covers several ML-DSA parameter sets, so the key type alone does not
-    // name an algorithm. Declining is a capability statement, not a parse
-    // failure, so it reports unsupported_algorithm.
-    if (jwk.kty === 'AKP' || UNIMPLEMENTED_ALGORITHMS.has(alg)) {
-        throw unsupportedAlgorithm(
-            `Algorithm "${alg}" (kty "${jwk.kty}") is not implemented by this verifier`,
         )
     }
 
@@ -230,10 +235,56 @@ export function validateJwk(jwk: JsonWebKey): void {
  * workerd rejects an Ed25519 import whose `alg` is the fully-specified
  * "Ed25519" the -08 wire format requires, expecting "EdDSA". The operation
  * is already resolved by determineAlgorithm, so drop the hint before import.
+ *
+ * An AKP key keeps it: Node and workerd both refuse to import an ML-DSA JWK
+ * without `alg`, and determineAlgorithm has already checked it names the
+ * parameter set being imported.
  */
-function withoutAlg(jwk: JsonWebKey): JsonWebKey {
+function forImport(jwk: JsonWebKey): JsonWebKey {
+    if (jwk.kty === 'AKP') return jwk
     const { alg: _alg, ...rest } = jwk
     return rest
+}
+
+/**
+ * A runtime without the algorithm (ML-DSA before Node 24.7 or without the
+ * Workers flag, Ed448 on Workers) throws NotSupportedError. That is a
+ * capability statement, not a malformed key, so report unsupported_algorithm.
+ */
+async function importJwk(
+    jwk: JsonWebKey,
+    algorithm: AlgorithmParams,
+    usage: KeyUsage,
+): Promise<CryptoKey> {
+    try {
+        return await crypto.subtle.importKey(
+            'jwk',
+            forImport(jwk),
+            algorithm,
+            false,
+            [usage],
+        )
+    } catch (error) {
+        if ((error as { name?: string })?.name === 'NotSupportedError') {
+            throw unsupportedAlgorithm(
+                `Algorithm "${jwk.alg}" is not available in this runtime`,
+            )
+        }
+        throw error
+    }
+}
+
+/**
+ * Check a minimum RSA modulus length option. Below the RFC 7518 floor is a
+ * configuration error, not a verification failure.
+ */
+export function checkMinRsaModulusLength(value: number): number {
+    if (!Number.isInteger(value) || value < MIN_RSA_MODULUS_LENGTH) {
+        throw new TypeError(
+            `minRsaModulusLength must be an integer of at least ${MIN_RSA_MODULUS_LENGTH} (RFC 7518 Section 3.3), got ${value}`,
+        )
+    }
+    return value
 }
 
 /**
@@ -241,36 +292,56 @@ function withoutAlg(jwk: JsonWebKey): JsonWebKey {
  */
 export async function importPrivateKey(jwk: JsonWebKey): Promise<CryptoKey> {
     const algorithm = determineAlgorithm(jwk)
+    return await importJwk(jwk, algorithm, 'sign')
+}
 
-    return await crypto.subtle.importKey(
-        'jwk',
-        withoutAlg(jwk),
-        algorithm,
-        false,
-        ['sign'],
-    )
+export interface ImportPublicKeyOptions {
+    /** Smallest RSA modulus accepted, in bits (default: 2048). */
+    minRsaModulusLength?: number
 }
 
 /**
- * Import a JWK as a CryptoKey for verification
+ * Import a JWK as a CryptoKey for verification.
+ *
+ * An RSA key whose modulus is shorter than `minRsaModulusLength` (default
+ * 2048, RFC 7518 Section 3.3) is rejected with invalid_key.
  */
-export async function importPublicKey(jwk: JsonWebKey): Promise<CryptoKey> {
+export async function importPublicKey(
+    jwk: JsonWebKey,
+    options: ImportPublicKeyOptions = {},
+): Promise<CryptoKey> {
     const algorithm = determineAlgorithm(jwk)
+    const key = await importJwk(jwk, algorithm, 'verify')
 
-    return await crypto.subtle.importKey(
-        'jwk',
-        withoutAlg(jwk),
-        algorithm,
-        false,
-        ['verify'],
-    )
+    if (jwk.kty === 'RSA') {
+        const min = options.minRsaModulusLength ?? MIN_RSA_MODULUS_LENGTH
+        const bits = (key.algorithm as RsaHashedKeyAlgorithm).modulusLength
+        if (!(bits >= min)) {
+            throw invalidKey(
+                `RSA modulus is ${bits} bits; this verifier requires at least ${min} (RFC 7518 Section 3.3)`,
+            )
+        }
+    }
+
+    return key
+}
+
+/**
+ * Whether a JWK carries private key material: `d` for OKP, EC and RSA,
+ * `priv` for AKP (RFC 9964).
+ */
+export function hasPrivateKeyMaterial(jwk: JsonWebKey): boolean {
+    return Boolean(jwk.d || (jwk as { priv?: string }).priv)
 }
 
 /**
  * Extract public JWK from private JWK
  */
 export function getPublicJwk(privateJwk: JsonWebKey): JsonWebKey {
-    const { d, p, q, dp, dq, qi, ...publicJwk } = privateJwk
+    const { d, p, q, dp, dq, qi, oth, ...rest } = privateJwk
+    const { priv: _priv, ...publicJwk } = rest as JsonWebKey & {
+        priv?: string
+    }
     return publicJwk
 }
 
@@ -311,7 +382,14 @@ export async function verify(
 /**
  * Algorithms generateKeyPair can produce.
  */
-export type GeneratableAlgorithm = 'Ed25519' | 'ES256' | 'ES384' | 'ES512'
+export type GeneratableAlgorithm =
+    | 'Ed25519'
+    | 'ES256'
+    | 'ES384'
+    | 'ES512'
+    | 'ML-DSA-44'
+    | 'ML-DSA-65'
+    | 'ML-DSA-87'
 
 /**
  * Options for key pair generation

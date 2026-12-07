@@ -154,11 +154,10 @@ test('fetch() rejects symmetric key material', async () => {
     )
 })
 
-test('fetch() declines ML-DSA as unsupported rather than invalid', async () => {
+test('fetch() rejects an ML-DSA key without pub as invalid', async () => {
     const mldsaKey = {
         kty: 'AKP',
-        alg: 'ML-DSA-44',
-        pub: 'test',
+        alg: 'ML-DSA-65',
     } as unknown as JsonWebKey
 
     try {
@@ -170,7 +169,31 @@ test('fetch() declines ML-DSA as unsupported rather than invalid', async () => {
         assert.fail('Should have thrown an error')
     } catch (error) {
         assert.ok(error instanceof SignatureVerificationError)
-        // Absence of support is a reason to decline, not a parsing failure.
+        assert.strictEqual(error.code, 'invalid_key')
+        assert.match(error.message, /AKP JWK missing required member: pub/)
+    }
+})
+
+test('fetch() declines a registered algorithm it does not implement', async () => {
+    // ES256K (RFC 8812) is fully specified but WebCrypto has no secp256k1.
+    // Absence of support is a reason to decline, not a parsing failure.
+    const key = {
+        kty: 'EC',
+        crv: 'secp256k1',
+        alg: 'ES256K',
+        x: 'test',
+        y: 'test',
+    } as JsonWebKey
+
+    try {
+        await fetch('https://api.example.com/data', {
+            signingKey: key,
+            signatureKey: { type: 'hwk' },
+            dryRun: true,
+        })
+        assert.fail('Should have thrown an error')
+    } catch (error) {
+        assert.ok(error instanceof SignatureVerificationError)
         assert.strictEqual(error.code, 'unsupported_algorithm')
     }
 })
