@@ -540,6 +540,13 @@ Signature-Input: sig=("@method" "@authority" "@path" "signature-key");created=17
 Signature-Input: sig=("@method" "@authority" "@path" "content-type" "signature-key");created=1730217600
 ```
 
+**Query**
+
+Per the AAuth HTTPSig profile (Covered Components), a request whose target
+has a query MUST also cover `@query`, since `@path` excludes it. `fetch()`
+appends `@query` to the covered components whenever the URL has a query, and
+`verify()` rejects a request with a query whose signature does not cover it.
+
 **Content-Digest (automatic since 2.2.0)**
 
 Per the AAuth HTTPSig profile (Section 10.3), a request carrying a body to a

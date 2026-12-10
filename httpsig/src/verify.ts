@@ -450,13 +450,19 @@ export async function verify(
         // 1.0, Covered Components). A signature that leaves one out is not
         // bound to the request it arrived on: the same headers verify for
         // another method, host or path.
-        const missingBase = ['@method', '@authority', '@path'].filter(
+        // @path excludes the query, so @query MUST be covered when the
+        // request has one.
+        const requiredBase = ['@method', '@authority', '@path']
+        if (request.query) {
+            requiredBase.push('@query')
+        }
+        const missingBase = requiredBase.filter(
             (component) => !components.includes(component),
         )
         if (missingBase.length > 0) {
             throw invalidInput(
                 `${missingBase.join(', ')} must be covered components`,
-                ['@method', '@authority', '@path', 'signature-key'],
+                [...requiredBase, 'signature-key'],
             )
         }
 

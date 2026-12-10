@@ -192,6 +192,13 @@ export async function fetch(
             : [...DEFAULT_COMPONENTS_GET]
     }
 
+    // Per AAuth Covered Components, a request whose target has a query MUST
+    // cover @query: @path excludes the query, so without it the query is not
+    // signed.
+    if (urlObj.search.length > 1 && !components.includes('@query')) {
+        components.push('@query')
+    }
+
     // Per AAuth Section 10.3, a request carrying a body MUST cover
     // content-digest. Cover it whenever the body's exact bytes are available
     // to hash. 'require' refuses to sign a body that cannot be digested,
