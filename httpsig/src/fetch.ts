@@ -273,10 +273,9 @@ export async function fetch(
                     componentValues.set('@path', urlObj.pathname)
                     break
                 case '@query':
-                    componentValues.set(
-                        '@query',
-                        urlObj.search ? urlObj.search.substring(1) : '',
-                    )
+                    // RFC 9421 Section 2.2.7: the value includes the leading
+                    // "?", and is "?" alone when there is no query.
+                    componentValues.set('@query', urlObj.search || '?')
                     break
                 default:
                     throw new Error(

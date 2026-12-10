@@ -591,7 +591,9 @@ export async function verify(
         componentValues.set('@scheme', 'https')
         componentValues.set('@request-target', `${request.path}${queryString}`)
         componentValues.set('@path', request.path)
-        componentValues.set('@query', request.query || '')
+        // RFC 9421 Section 2.2.7: the value includes the leading "?", and is
+        // "?" alone when there is no query.
+        componentValues.set('@query', `?${request.query || ''}`)
 
         // Enforce the AAuth HTTPSig profile (Covered Components): a request
         // with a body to a PS or AS endpoint, a resource's authorization
