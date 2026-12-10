@@ -179,12 +179,13 @@ export interface VerifyOptions {
 
     /**
      * When true, a request with a body fails verification unless the
-     * signature covers `content-digest` (and the digest validates against
-     * the body). This is how a PS or AS enforces the AAuth HTTPSig profile
-     * (Section 10.3) -- without it the digest is validated only when the
-     * signer chose to cover it, which enforces nothing. Resources are exempt
-     * from the profile rule and declare their needs via
-     * `additional_signature_components` in resource metadata.
+     * signature covers `content-digest` and `content-type` (and the digest
+     * validates against the body). This is how a PS or AS endpoint, a
+     * resource's authorization endpoint and any revocation endpoint enforce
+     * the AAuth HTTPSig profile (Covered Components) -- without it the
+     * digest is validated only when the signer chose to cover it, which
+     * enforces nothing. For its other requests a resource declares what it
+     * needs via `additional_signature_components` in resource metadata.
      */
     requireContentDigest?: boolean
 }

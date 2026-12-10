@@ -286,7 +286,8 @@ interface VerifyOptions {
 
     // AAuth HTTPSig profile (Section 10.3) enforcement: when true, a request
     // with a body fails verification unless the signature covers
-    // content-digest and the digest validates against the body
+    // content-digest and content-type, and the digest validates against
+    // the body
     requireContentDigest?: boolean
 }
 ```

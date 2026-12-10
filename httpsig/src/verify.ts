@@ -446,6 +446,20 @@ export async function verify(
             ])
         }
 
+        // @method, @authority and @path MUST be covered too (AAuth Protocol
+        // 1.0, Covered Components). A signature that leaves one out is not
+        // bound to the request it arrived on: the same headers verify for
+        // another method, host or path.
+        const missingBase = ['@method', '@authority', '@path'].filter(
+            (component) => !components.includes(component),
+        )
+        if (missingBase.length > 0) {
+            throw invalidInput(
+                `${missingBase.join(', ')} must be covered components`,
+                ['@method', '@authority', '@path', 'signature-key'],
+            )
+        }
+
         // Validate timestamp. A `created` older than the window is a stale
         // or replayed signature (invalid_signature); one further ahead of
         // our clock than the window is two clocks disagreeing (clock_skew),
@@ -579,27 +593,29 @@ export async function verify(
         componentValues.set('@path', request.path)
         componentValues.set('@query', request.query || '')
 
-        // Enforce the AAuth HTTPSig profile (Section 10.3): a request with a
-        // body must cover content-digest. Opt-in, because only a PS or AS is
-        // bound by the profile rule -- and without this check the digest
-        // below is validated only when the signer chose to cover it, which
-        // enforces nothing.
-        if (
-            requireContentDigest &&
-            request.body !== undefined &&
-            !components.includes('content-digest')
-        ) {
-            throw invalidInput(
-                'content-digest must be a covered component on a request with a body',
-                [
-                    '@method',
-                    '@authority',
-                    '@path',
-                    'content-digest',
-                    'content-type',
-                    'signature-key',
-                ],
-            )
+        // Enforce the AAuth HTTPSig profile (Covered Components): a request
+        // with a body to a PS or AS endpoint, a resource's authorization
+        // endpoint or any revocation endpoint must cover content-digest and
+        // content-type. Opt-in, because other requests to a resource are not
+        // bound by the rule -- and without this check the digest below is
+        // validated only when the signer chose to cover it, which enforces
+        // nothing.
+        if (requireContentDigest && request.body !== undefined) {
+            for (const component of ['content-digest', 'content-type']) {
+                if (!components.includes(component)) {
+                    throw invalidInput(
+                        `${component} must be a covered component on a request with a body`,
+                        [
+                            '@method',
+                            '@authority',
+                            '@path',
+                            'content-digest',
+                            'content-type',
+                            'signature-key',
+                        ],
+                    )
+                }
+            }
         }
 
         // Validate content-digest if body is present
