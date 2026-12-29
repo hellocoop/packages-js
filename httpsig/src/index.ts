@@ -75,7 +75,12 @@ export type {
     KeyPair,
 } from './utils/crypto.js'
 
-export { SignatureVerificationError } from './errors.js'
+export {
+    SignatureVerificationError,
+    KeyFetchError,
+    isKeyFetchError,
+} from './errors.js'
+export type { KeyFetchErrorOptions } from './errors.js'
 
 /**
  * Key discovery: `{id}/.well-known/{dwk}` -> `jwks_uri` -> JWKS -> `kid`.

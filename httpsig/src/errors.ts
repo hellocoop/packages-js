@@ -37,6 +37,62 @@ export class SignatureVerificationError extends Error {
     }
 }
 
+export interface KeyFetchErrorOptions {
+    /** The document that could not be fetched. */
+    url: string
+    /** The HTTP status, when a response arrived. */
+    status?: number
+    /**
+     * True when another attempt may succeed: the fetch timed out, failed
+     * before a response arrived, or was answered 5xx or 429. False for a
+     * failure the next attempt would repeat: a 4xx, a refused redirect, a
+     * body that is not a JSON object or is too large.
+     */
+    transient: boolean
+    /** Epoch ms from which the resolver will fetch the document again. */
+    retryAt?: number
+    cause?: unknown
+}
+
+/**
+ * A key or metadata document could not be fetched. Thrown by a key resolver
+ * for the fetch that failed and, inside the refetch floor, for every lookup
+ * that meets the stored failure. A verifier can answer a transient one as
+ * its own failure (503 with Retry-After) instead of as a bad signature.
+ */
+export class KeyFetchError extends Error {
+    readonly url: string
+    readonly status?: number
+    readonly transient: boolean
+    readonly retryAt?: number
+
+    constructor(message: string, options: KeyFetchErrorOptions) {
+        super(message, { cause: options.cause })
+        this.name = 'KeyFetchError'
+        this.url = options.url
+        this.transient = options.transient
+        if (options.status !== undefined) this.status = options.status
+        if (options.retryAt !== undefined) this.retryAt = options.retryAt
+    }
+}
+
+/**
+ * True for a KeyFetchError, including one from another copy of this
+ * package (a dependency resolved to a different version), where
+ * `instanceof` is false.
+ */
+export function isKeyFetchError(error: unknown): error is KeyFetchError {
+    if (error instanceof KeyFetchError) return true
+    const e = error as Partial<KeyFetchError> | null
+    return (
+        typeof e === 'object' &&
+        e !== null &&
+        e.name === 'KeyFetchError' &&
+        typeof e.url === 'string' &&
+        typeof e.transient === 'boolean'
+    )
+}
+
 /** The key material is malformed, or forbidden by the specification. */
 export function invalidKey(message: string): SignatureVerificationError {
     return new SignatureVerificationError('invalid_key', message)

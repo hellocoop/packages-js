@@ -2,6 +2,7 @@
  * Type definitions for @hellocoop/httpsig
  */
 
+import type { KeyFetchError } from './errors.js'
 import type { InnerList } from './structured-fields.js'
 import type { KeyResolver } from './key-resolver.js'
 
@@ -232,6 +233,14 @@ export interface VerificationResult {
 
     // Structured error for Signature-Error response header
     signatureError?: SignatureError
+
+    /**
+     * Present when verification failed because a key or metadata document
+     * could not be fetched (jwks_uri scheme). When its `transient` is true
+     * the signature was not judged at all: the verifier may answer 503 with
+     * Retry-After from `retryAt` rather than a Signature-Error.
+     */
+    keyFetchError?: KeyFetchError
 
     /**
      * The algorithms this verifier accepts. Present when verification failed

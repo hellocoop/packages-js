@@ -24,7 +24,9 @@
 
 import { BoundedTtlCache } from './utils/cache.js'
 import {
+    KeyFetchError,
     SignatureVerificationError,
+    isKeyFetchError,
     issuerMissing,
     issuerMismatch,
 } from './errors.js'
@@ -52,6 +54,10 @@ export interface KeyStoreEntry {
     error?: string
     /** The Signature-Error code of that failure, when it had one. */
     errorCode?: SignatureErrorCode
+    /** The HTTP status of that failure, when a response arrived. */
+    errorStatus?: number
+    /** Whether that failure was transient (`KeyFetchError.transient`). */
+    errorTransient?: boolean
 }
 
 /**
@@ -288,11 +294,28 @@ interface LoadContext {
     kid?: string
 }
 
-function failureFrom(entry: KeyStoreEntry, url: string): Error {
+function failureFrom(
+    entry: KeyStoreEntry,
+    url: string,
+    floorMs: number,
+): Error {
     const message = entry.error ?? `Failed to fetch ${url}`
-    return entry.errorCode
-        ? new SignatureVerificationError(entry.errorCode, message)
-        : new Error(message)
+    if (entry.errorCode) {
+        return new SignatureVerificationError(entry.errorCode, message)
+    }
+    return new KeyFetchError(message, {
+        url,
+        ...(entry.errorStatus !== undefined
+            ? { status: entry.errorStatus }
+            : {}),
+        transient: entry.errorTransient === true,
+        retryAt: entry.attemptedAt + floorMs,
+    })
+}
+
+/** 5xx and 429 may answer differently next time; other statuses will not. */
+function transientStatus(status: number): boolean {
+    return status >= 500 || status === 429
 }
 
 /**
@@ -345,34 +368,46 @@ export function createKeyResolver(
         const doFetch: KeyFetch =
             options.fetch ?? ((input, init) => globalThis.fetch(input, init))
 
-        const response = await doFetch(url, {
-            headers: { accept: 'application/json' },
-            // Not 'error': Cloudflare Workers rejects it. With 'manual' the
-            // redirect comes back as a 3xx (or, in browsers, an
-            // 'opaqueredirect' with status 0) and is refused here.
-            redirect: 'manual',
-            signal: AbortSignal.timeout(timeoutMs),
-        })
+        let response: Response
+        try {
+            response = await doFetch(url, {
+                headers: { accept: 'application/json' },
+                // Not 'error': Cloudflare Workers rejects it. With 'manual'
+                // the redirect comes back as a 3xx (or, in browsers, an
+                // 'opaqueredirect' with status 0) and is refused here.
+                redirect: 'manual',
+                signal: AbortSignal.timeout(timeoutMs),
+            })
+        } catch (error) {
+            // No response: DNS, TLS, a reset connection, or the timeout.
+            if ((error as Error)?.name === 'TimeoutError') throw error
+            throw new KeyFetchError(
+                error instanceof Error ? error.message : String(error),
+                { url, transient: true, cause: error },
+            )
+        }
         if (
             response.type === 'opaqueredirect' ||
             (response.status >= 300 && response.status < 400)
         ) {
             await discard(response)
             const location = response.headers?.get?.('location')
-            const error = new Error(
+            throw new KeyFetchError(
                 `Refusing redirect from ${url}: HTTP ${response.status}` +
                     (location ? ` to ${location}` : ''),
-            ) as Error & { status?: number }
-            error.status = response.status
-            throw error
+                { url, status: response.status, transient: false },
+            )
         }
         if (!response.ok) {
             await discard(response)
-            const error = new Error(
+            throw new KeyFetchError(
                 `Failed to fetch ${url}: HTTP ${response.status}`,
-            ) as Error & { status?: number }
-            error.status = response.status
-            throw error
+                {
+                    url,
+                    status: response.status,
+                    transient: transientStatus(response.status),
+                },
+            )
         }
 
         let body: unknown
@@ -456,17 +491,26 @@ export function createKeyResolver(
                 return body
             } catch (error) {
                 const now = Date.now()
-                const message =
-                    (error as Error)?.name === 'TimeoutError'
-                        ? `Timed out fetching ${url} after ${timeoutMs}ms`
-                        : error instanceof Error
-                          ? error.message
-                          : String(error)
+                // A timeout can fire while the body is being read, too.
+                const timedOut = (error as Error)?.name === 'TimeoutError'
+                const message = timedOut
+                    ? `Timed out fetching ${url} after ${timeoutMs}ms`
+                    : error instanceof Error
+                      ? error.message
+                      : String(error)
                 const errorCode =
                     error instanceof SignatureVerificationError
                         ? error.code
                         : undefined
                 const status = (error as { status?: number })?.status
+                const transient =
+                    timedOut || (isKeyFetchError(error) && error.transient)
+                const failure = {
+                    error: message,
+                    ...(errorCode ? { errorCode } : {}),
+                    ...(status !== undefined ? { errorStatus: status } : {}),
+                    ...(transient ? { errorTransient: true } : {}),
+                }
                 const usable =
                     previous !== undefined &&
                     previous.body !== null &&
@@ -475,12 +519,7 @@ export function createKeyResolver(
                 if (usable) {
                     await store.set(
                         url,
-                        {
-                            ...previous,
-                            attemptedAt: now,
-                            error: message,
-                            ...(errorCode ? { errorCode } : {}),
-                        },
+                        { ...previous, attemptedAt: now, ...failure },
                         Math.max(
                             floorMs,
                             previous.freshUntil + staleIfErrorMs - now,
@@ -494,8 +533,7 @@ export function createKeyResolver(
                             fetchedAt: 0,
                             attemptedAt: now,
                             freshUntil: 0,
-                            error: message,
-                            ...(errorCode ? { errorCode } : {}),
+                            ...failure,
                         },
                         floorMs,
                     )
@@ -512,11 +550,16 @@ export function createKeyResolver(
                     ...(usable ? { served_stale: true } : {}),
                 })
                 if (usable) return previous.body
-                throw error instanceof SignatureVerificationError
-                    ? error
-                    : (error as Error)?.name === 'TimeoutError'
-                      ? new Error(message)
-                      : error
+                if (error instanceof SignatureVerificationError) throw error
+                throw new KeyFetchError(message, {
+                    url,
+                    ...(status !== undefined ? { status } : {}),
+                    transient,
+                    retryAt: now + floorMs,
+                    // fetchDocument's own KeyFetchError already holds the
+                    // underlying error, when there was one.
+                    cause: isKeyFetchError(error) ? error.cause : error,
+                })
             } finally {
                 inflight.delete(url)
             }
@@ -549,7 +592,7 @@ export function createKeyResolver(
                 ) {
                     return entry.body
                 }
-                throw failureFrom(entry, url)
+                throw failureFrom(entry, url, floorMs)
             }
 
             if (
