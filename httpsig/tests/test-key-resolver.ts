@@ -9,6 +9,8 @@ import {
     fetch as signedFetch,
     verify,
     SignatureVerificationError,
+    KeyFetchError,
+    isKeyFetchError,
 } from '../src/index.js'
 import type { KeyFetchEvent, KeyStore, KeyStoreEntry } from '../src/index.js'
 
@@ -712,4 +714,223 @@ test('verify: refreshOnVerifyFailure picks up a key replaced under the same kid'
     })
     assert.strictEqual(withRefresh.verified, true)
     assert.deepStrictEqual(withRefresh.publicKey, current.publicJwk)
+})
+
+// KeyFetchError: a fetch failure says whether another attempt may succeed, on
+// the fetch that failed and on every lookup the refetch floor answers from
+// the stored failure.
+
+/** The KeyFetchError a lookup rejects with. */
+async function fetchFailure(promise: Promise<unknown>): Promise<KeyFetchError> {
+    try {
+        await promise
+    } catch (error) {
+        assert.ok(
+            error instanceof KeyFetchError,
+            `not a KeyFetchError: ${error}`,
+        )
+        return error
+    }
+    assert.fail('the lookup did not fail')
+}
+
+const lookup = (resolver: ReturnType<typeof createKeyResolver>) =>
+    resolver.resolveKey({ id: ID, dwk: DWK, kid: 'key-1' })
+
+test('KeyFetchError: a 503 is transient, inside the floor too', async () => {
+    const o = origin({ metadata, jwks: { keys: [] }, metadataStatus: 503 })
+    const resolver = createKeyResolver({ fetch: o.fetch })
+
+    const before = Date.now()
+    const first = await fetchFailure(lookup(resolver))
+    assert.strictEqual(first.url, METADATA_URL)
+    assert.strictEqual(first.status, 503)
+    assert.strictEqual(first.transient, true)
+    assert.match(first.message, /Failed to fetch .*: HTTP 503/)
+    assert.ok(first.retryAt! >= before + 60_000)
+
+    const held = await fetchFailure(lookup(resolver))
+    assert.strictEqual(o.calls.length, 1)
+    assert.strictEqual(held.status, 503)
+    assert.strictEqual(held.transient, true)
+    assert.strictEqual(held.retryAt, first.retryAt)
+    assert.strictEqual(held.message, first.message)
+})
+
+test('KeyFetchError: 429 is transient; 404 is not', async () => {
+    const limited = origin({
+        metadata,
+        jwks: { keys: [] },
+        metadataStatus: 429,
+    })
+    const a = await fetchFailure(
+        lookup(createKeyResolver({ fetch: limited.fetch })),
+    )
+    assert.strictEqual(a.transient, true)
+
+    const missing = origin({
+        metadata,
+        jwks: { keys: [] },
+        metadataStatus: 404,
+    })
+    const resolver = createKeyResolver({ fetch: missing.fetch })
+    const b = await fetchFailure(lookup(resolver))
+    assert.strictEqual(b.status, 404)
+    assert.strictEqual(b.transient, false)
+    const held = await fetchFailure(lookup(resolver))
+    assert.strictEqual(held.transient, false)
+    assert.strictEqual(held.status, 404)
+})
+
+test('KeyFetchError: a JWKS 502 behind good metadata is transient', async () => {
+    const o = origin({ metadata, jwks: { keys: [] }, jwksStatus: 502 })
+    const e = await fetchFailure(lookup(createKeyResolver({ fetch: o.fetch })))
+    assert.strictEqual(e.url, JWKS_URL)
+    assert.strictEqual(e.status, 502)
+    assert.strictEqual(e.transient, true)
+})
+
+test('KeyFetchError: a timeout is transient, inside the floor too', async () => {
+    const resolver = createKeyResolver({
+        timeoutMs: 20,
+        fetch: (_url, init) =>
+            new Promise<Response>((_resolve, reject) => {
+                init?.signal?.addEventListener('abort', () =>
+                    reject(init.signal?.reason),
+                )
+            }),
+    })
+    const first = await fetchFailure(lookup(resolver))
+    assert.strictEqual(first.transient, true)
+    assert.strictEqual(first.status, undefined)
+    assert.match(first.message, /Timed out fetching .* after 20ms/)
+    assert.strictEqual((first.cause as Error).name, 'TimeoutError')
+
+    const held = await fetchFailure(lookup(resolver))
+    assert.strictEqual(held.transient, true)
+    assert.match(held.message, /Timed out fetching/)
+})
+
+test('KeyFetchError: a fetch that rejects before a response is transient', async () => {
+    const resolver = createKeyResolver({
+        fetch: async () => {
+            throw new TypeError('fetch failed')
+        },
+    })
+    const e = await fetchFailure(lookup(resolver))
+    assert.strictEqual(e.transient, true)
+    assert.strictEqual(e.message, 'fetch failed')
+    assert.ok(e.cause instanceof TypeError)
+})
+
+test('KeyFetchError: a body that is not JSON is not transient', async () => {
+    const resolver = createKeyResolver({
+        fetch: async () => new Response('<html>', { status: 200 }),
+    })
+    const e = await fetchFailure(lookup(resolver))
+    assert.strictEqual(e.transient, false)
+    assert.match(e.message, /is not JSON/)
+})
+
+test('KeyFetchError: a refused redirect is not transient', async () => {
+    const resolver = createKeyResolver({
+        fetch: async () =>
+            new Response(null, {
+                status: 302,
+                headers: { location: 'https://elsewhere.example/' },
+            }),
+    })
+    const e = await fetchFailure(lookup(resolver))
+    assert.strictEqual(e.status, 302)
+    assert.strictEqual(e.transient, false)
+})
+
+test('KeyFetchError: retryAt is the end of the floor the resolver holds', async () => {
+    const o = origin({ metadata, jwks: { keys: [] }, metadataStatus: 503 })
+    const resolver = createKeyResolver({
+        fetch: o.fetch,
+        minRefetchIntervalMs: 5_000,
+    })
+    const before = Date.now()
+    const e = await fetchFailure(lookup(resolver))
+    assert.ok(e.retryAt! >= before + 5_000 && e.retryAt! <= Date.now() + 5_000)
+})
+
+test('KeyFetchError: the classification is kept in the store entry', async () => {
+    const o = origin({ metadata, jwks: { keys: [] }, metadataStatus: 503 })
+    const { store, entries } = mapStore()
+    await fetchFailure(lookup(createKeyResolver({ fetch: o.fetch, store })))
+    const entry = entries.get(METADATA_URL)!
+    assert.strictEqual(entry.body, null)
+    assert.strictEqual(entry.errorStatus, 503)
+    assert.strictEqual(entry.errorTransient, true)
+
+    // A second resolver on the same store (another isolate) reads it back.
+    const e = await fetchFailure(
+        lookup(createKeyResolver({ fetch: o.fetch, store })),
+    )
+    assert.strictEqual(o.calls.length, 1)
+    assert.strictEqual(e.transient, true)
+    assert.strictEqual(e.status, 503)
+})
+
+test('KeyFetchError: issuer checks keep their Signature-Error code', async () => {
+    const o = origin({
+        metadata: { issuer: 'https://other.example', jwks_uri: JWKS_URL },
+        jwks: { keys: [] },
+    })
+    await assert.rejects(
+        lookup(createKeyResolver({ fetch: o.fetch })),
+        (e: unknown) => {
+            assert.ok(e instanceof SignatureVerificationError)
+            assert.strictEqual(e.code, 'issuer_mismatch')
+            return true
+        },
+    )
+})
+
+test('isKeyFetchError: recognizes one from another copy of the package', () => {
+    const foreign = Object.assign(new Error('Failed to fetch'), {
+        name: 'KeyFetchError',
+        url: METADATA_URL,
+        transient: true,
+    })
+    assert.strictEqual(isKeyFetchError(foreign), true)
+    assert.strictEqual(isKeyFetchError(new Error('Failed to fetch')), false)
+    assert.strictEqual(isKeyFetchError(undefined), false)
+})
+
+test('verify: a transient key fetch failure is reported as keyFetchError', async () => {
+    const { privateJwk } = await generateKey('key-1')
+    const o = origin({ metadata, jwks: { keys: [] }, metadataStatus: 503 })
+    const result = await verify(
+        {
+            method: 'GET',
+            path: '/data',
+            authority: 'api.example.com',
+            headers: await signedHeaders(privateJwk),
+        },
+        { keyResolver: createKeyResolver({ fetch: o.fetch }) },
+    )
+    assert.strictEqual(result.verified, false)
+    assert.ok(result.keyFetchError instanceof KeyFetchError)
+    assert.strictEqual(result.keyFetchError.transient, true)
+    assert.strictEqual(result.keyFetchError.status, 503)
+})
+
+test('verify: a signature failure carries no keyFetchError', async () => {
+    const { privateJwk } = await generateKey('key-1')
+    const other = await generateKey('key-9')
+    const o = origin({ metadata, jwks: { keys: [other.publicJwk] } })
+    const result = await verify(
+        {
+            method: 'GET',
+            path: '/data',
+            authority: 'api.example.com',
+            headers: await signedHeaders(privateJwk),
+        },
+        { keyResolver: createKeyResolver({ fetch: o.fetch }) },
+    )
+    assert.strictEqual(result.verified, false)
+    assert.strictEqual(result.keyFetchError, undefined)
 })

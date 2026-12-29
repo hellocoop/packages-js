@@ -959,6 +959,37 @@ const result = await verify(request, { keyResolver })
 `reason` (`cold`, `expired`, `unknown_kid`, `verify_failed`), `ok`, `status`,
 `duration_ms`, `error` (`timeout` on a timeout), `ttl_ms`, `served_stale`.
 
+**Fetch failures.** A document that cannot be fetched fails the lookup with a
+`KeyFetchError`: on the fetch that failed, and on every lookup inside the
+refetch floor that meets the stored failure. Its members are `url`, `status`
+(when a response arrived), `transient` and `retryAt` (epoch ms when the
+resolver will fetch the document again). `transient` is true for a timeout, a
+fetch that failed before a response arrived, and a 5xx or 429. It is false
+for a 4xx, a refused redirect, and a body that is not a JSON object or is too
+large. A failed issuer check stays a `SignatureVerificationError` with its
+code.
+
+When `verify()` fails on a fetch failure, the result carries it as
+`keyFetchError`. A transient one means the signature was never checked. A
+server can answer it as its own failure, 503 with `Retry-After`, instead of
+a `Signature-Error`:
+
+```typescript
+const result = await verify(request, { keyResolver })
+if (!result.verified && result.keyFetchError?.transient) {
+    const retryAfter = Math.ceil(
+        ((result.keyFetchError.retryAt ?? Date.now()) - Date.now()) / 1000,
+    )
+    return new Response(null, {
+        status: 503,
+        headers: { 'Retry-After': String(Math.max(1, retryAfter)) },
+    })
+}
+```
+
+`isKeyFetchError(error)` also recognizes one thrown by another copy of this
+package, where `instanceof` does not.
+
 **Supplying a store.** Entries are created by unauthenticated callers: the URL
 comes from the request being verified. A store MUST bound how many entries it
 holds. With a store shared across instances the refetch floor holds across

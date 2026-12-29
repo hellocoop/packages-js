@@ -34,6 +34,7 @@ import {
 } from './key-resolver.js'
 import {
     SignatureVerificationError,
+    isKeyFetchError,
     invalidInput,
     invalidJwt,
     expiredJwt,
@@ -753,6 +754,7 @@ export async function verify(
             created: 0,
             error: errorMessage,
             signatureError: toSignatureError(error),
+            ...(isKeyFetchError(error) ? { keyFetchError: error } : {}),
             ...(error instanceof SignatureVerificationError &&
             error.supportedAlgorithms
                 ? { acceptSignatureAlg: error.supportedAlgorithms }
